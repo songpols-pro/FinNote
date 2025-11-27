@@ -1,5 +1,16 @@
 import { createContext, useState, useContext, useEffect } from 'react'
 
+import {
+    createUserWithEmailAndPassword,
+    signInWithEmailAndPassword,
+    signOut,
+    onAuthStateChanged,
+    GoogleAuthProvider,
+    signInWithPopup,
+    updateProfile
+} from 'firebase/auth'
+import { auth } from '../firebase'
+
 const AuthContext = createContext()
 
 export function useAuth() {
@@ -11,50 +22,51 @@ export function AuthProvider({ children }) {
     const [loading, setLoading] = useState(true)
 
     useEffect(() => {
-        const storedUser = localStorage.getItem('currentUser')
-        if (storedUser) {
-            setCurrentUser(JSON.parse(storedUser))
-        }
-        setLoading(false)
+        const unsubscribe = onAuthStateChanged(auth, (user) => {
+            if (user) {
+                // Map Firebase User to our app's user structure
+                const appUser = {
+                    id: user.uid,
+                    username: user.displayName || user.email.split('@')[0],
+                    email: user.email,
+                    photoURL: user.photoURL
+                }
+                setCurrentUser(appUser)
+            } else {
+                setCurrentUser(null)
+            }
+            setLoading(false)
+        })
+
+        return unsubscribe
     }, [])
 
-    const register = (username, password) => {
-        const users = JSON.parse(localStorage.getItem('users') || '[]')
-        if (users.find(u => u.username === username)) {
-            throw new Error('Username already exists')
-        }
-
-        const newUser = { id: crypto.randomUUID(), username, password }
-        users.push(newUser)
-        localStorage.setItem('users', JSON.stringify(users))
-
-        // Auto login after register
-        login(username, password)
+    const register = async (email, password, username) => {
+        const userCredential = await createUserWithEmailAndPassword(auth, email, password)
+        // Update display name
+        await updateProfile(userCredential.user, {
+            displayName: username
+        })
     }
 
-    const login = (username, password) => {
-        const users = JSON.parse(localStorage.getItem('users') || '[]')
-        const user = users.find(u => u.username === username && u.password === password)
+    const login = async (email, password) => {
+        await signInWithEmailAndPassword(auth, email, password)
+    }
 
-        if (user) {
-            // Don't store password in current session
-            const { password, ...userWithoutPassword } = user
-            setCurrentUser(userWithoutPassword)
-            localStorage.setItem('currentUser', JSON.stringify(userWithoutPassword))
-        } else {
-            throw new Error('Invalid username or password')
-        }
+    const loginWithGoogle = async () => {
+        const provider = new GoogleAuthProvider()
+        await signInWithPopup(auth, provider)
     }
 
     const logout = () => {
-        setCurrentUser(null)
-        localStorage.removeItem('currentUser')
+        return signOut(auth)
     }
 
     const value = {
         currentUser,
         register,
         login,
+        loginWithGoogle,
         logout
     }
 

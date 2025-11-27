@@ -1,5 +1,7 @@
 import { useState, useEffect } from 'react'
 import { BrowserRouter, Routes, Route } from 'react-router-dom'
+import { collection, query, where, onSnapshot, addDoc, deleteDoc, updateDoc, doc, writeBatch } from 'firebase/firestore'
+import { db } from './firebase'
 import { AuthProvider, useAuth } from './contexts/AuthContext'
 import { LoadingProvider } from './contexts/LoadingContext'
 import LoadingOverlay from './components/LoadingOverlay'
@@ -82,82 +84,115 @@ function CardsPage({ cardsWithUsage, addCreditCard, updateCreditCard, deleteCred
 
 function AppContent() {
   const { currentUser, logout } = useAuth()
-  const [transactions, setTransactions] = useState(() => {
-    const saved = localStorage.getItem('transactions')
-    return saved ? JSON.parse(saved) : []
-  })
-  const [creditCards, setCreditCards] = useState(() => {
-    const saved = localStorage.getItem('creditCards')
-    return saved ? JSON.parse(saved) : []
-  })
+  const [transactions, setTransactions] = useState([])
+  const [creditCards, setCreditCards] = useState([])
   const [currentDate, setCurrentDate] = useState(new Date())
 
   // Filter transactions for current user
-  const userTransactions = transactions.filter(t => t.userId === currentUser?.id)
-  const userCards = creditCards.filter(c => c.userId === currentUser?.id)
+  const userTransactions = transactions // Already filtered by query
+  const userCards = creditCards // Already filtered by query
 
   useEffect(() => {
-    localStorage.setItem('transactions', JSON.stringify(transactions))
-  }, [transactions])
-
-  useEffect(() => {
-    localStorage.setItem('creditCards', JSON.stringify(creditCards))
-  }, [creditCards])
-
-  const addTransaction = (transactionOrArray) => {
-    const newTransactions = Array.isArray(transactionOrArray)
-      ? transactionOrArray.map(t => ({
-        ...t,
-        userId: currentUser.id,
-        createdDate: new Date().toISOString()
-      }))
-      : [{
-        ...transactionOrArray,
-        userId: currentUser.id,
-        createdDate: new Date().toISOString()
-      }]
-
-    setTransactions(prev => [...newTransactions, ...prev])
-  }
-
-  const deleteTransaction = (id) => {
-    setTransactions(transactions.filter(t => t.id !== id))
-  }
-
-  const updateTransaction = (updatedTransaction) => {
-    setTransactions(prev => prev.map(t => t.id === updatedTransaction.id ? updatedTransaction : t))
-  }
-
-  const updateTransactions = (updatedTransactionsArray) => {
-    const updatesMap = new Map(updatedTransactionsArray.map(t => [t.id, t]))
-    setTransactions(prev => prev.map(t => updatesMap.has(t.id) ? updatesMap.get(t.id) : t))
-  }
-
-  const deleteTransactions = (ids) => {
-    const idsSet = new Set(ids)
-    setTransactions(prev => prev.filter(t => !idsSet.has(t.id)))
-  }
-
-  const addCreditCard = (card) => {
-    const newCard = {
-      ...card,
-      userId: currentUser.id
+    if (!currentUser) {
+      setTransactions([])
+      setCreditCards([])
+      return
     }
-    setCreditCards([...creditCards, newCard])
+
+    const q = query(collection(db, "transactions"), where("userId", "==", currentUser.id))
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const trans = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }))
+      // Sort by createdDate desc
+      trans.sort((a, b) => new Date(b.createdDate) - new Date(a.createdDate))
+      setTransactions(trans)
+    })
+
+    const qCards = query(collection(db, "creditCards"), where("userId", "==", currentUser.id))
+    const unsubscribeCards = onSnapshot(qCards, (snapshot) => {
+      const cards = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }))
+      setCreditCards(cards)
+    })
+
+    return () => {
+      unsubscribe()
+      unsubscribeCards()
+    }
+  }, [currentUser])
+
+  const addTransaction = async (transactionOrArray) => {
+    const transactionsRef = collection(db, "transactions")
+
+    if (Array.isArray(transactionOrArray)) {
+      const batch = writeBatch(db)
+      transactionOrArray.forEach(t => {
+        const docRef = doc(transactionsRef)
+        const { id, ...data } = t
+        batch.set(docRef, {
+          ...data,
+          userId: currentUser.id,
+          createdDate: new Date().toISOString()
+        })
+      })
+      await batch.commit()
+    } else {
+      const { id, ...data } = transactionOrArray
+      await addDoc(transactionsRef, {
+        ...data,
+        userId: currentUser.id,
+        createdDate: new Date().toISOString()
+      })
+    }
   }
 
-  const updateCreditCard = (updatedCard) => {
-    setCreditCards(prev => prev.map(c => c.id === updatedCard.id ? updatedCard : c))
+  const deleteTransaction = async (id) => {
+    await deleteDoc(doc(db, "transactions", id))
   }
 
-  const deleteCreditCard = (cardId) => {
+  const updateTransaction = async (updatedTransaction) => {
+    const { id, ...data } = updatedTransaction
+    await updateDoc(doc(db, "transactions", id), data)
+  }
+
+  const updateTransactions = async (updatedTransactionsArray) => {
+    const batch = writeBatch(db)
+    updatedTransactionsArray.forEach(t => {
+      const { id, ...data } = t
+      const docRef = doc(db, "transactions", id)
+      batch.update(docRef, data)
+    })
+    await batch.commit()
+  }
+
+  const deleteTransactions = async (ids) => {
+    const batch = writeBatch(db)
+    ids.forEach(id => {
+      const docRef = doc(db, "transactions", id)
+      batch.delete(docRef)
+    })
+    await batch.commit()
+  }
+
+  const addCreditCard = async (card) => {
+    const { id, ...data } = card
+    await addDoc(collection(db, "creditCards"), {
+      ...data,
+      userId: currentUser.id
+    })
+  }
+
+  const updateCreditCard = async (updatedCard) => {
+    const { id, ...data } = updatedCard
+    await updateDoc(doc(db, "creditCards", id), data)
+  }
+
+  const deleteCreditCard = async (cardId) => {
     // Check if card is used in any transaction (for this user)
     const isUsed = userTransactions.some(t => t.cardId === cardId)
     if (isUsed) {
       alert('Cannot delete this card because it has associated transactions. Please delete the transactions first.')
       return
     }
-    setCreditCards(prev => prev.filter(c => c.id !== cardId))
+    await deleteDoc(doc(db, "creditCards", cardId))
   }
 
   // Month Navigation
